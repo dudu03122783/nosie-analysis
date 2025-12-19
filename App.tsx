@@ -1,3 +1,4 @@
+
 import React, { useState, useRef, useEffect } from 'react';
 import { Spectrogram } from './components/Spectrogram'; 
 import { StaticSpectrogram } from './components/StaticSpectrogram';
@@ -27,7 +28,8 @@ const App: React.FC = () => {
   // Initialize Audio Context once
   useEffect(() => {
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-    audioContextRef.current = new AudioContextClass();
+    // Pass an empty options object to satisfy TypeScript constructor requirements
+    audioContextRef.current = new AudioContextClass({});
   }, []);
 
   // --- Handlers ---

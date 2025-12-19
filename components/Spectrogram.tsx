@@ -1,3 +1,4 @@
+
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { SpectrogramSettings } from '../types';
 import { PALETTE } from '../utils/colorMap';
@@ -31,7 +32,8 @@ export const Spectrogram: React.FC<SpectrogramProps> = ({
       if (audioContextRef.current) return;
       
       const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-      const ctx = new AudioContextClass();
+      // Pass an empty options object to satisfy TypeScript constructor requirements
+      const ctx = new AudioContextClass({});
       audioContextRef.current = ctx;
       setAudioContextRef(ctx);
 

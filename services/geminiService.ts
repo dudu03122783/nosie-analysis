@@ -1,3 +1,4 @@
+
 import { GoogleGenAI } from "@google/genai";
 
 const getGeminiClient = () => {
@@ -10,7 +11,7 @@ const getGeminiClient = () => {
 };
 
 /**
- * Analyzes an audio/video buffer using Gemini 2.5 Flash.
+ * Analyzes an audio/video buffer using Gemini 3 Flash.
  * We convert the raw buffer to a base64 string.
  */
 export const analyzeAudioContent = async (mediaBlob: Blob): Promise<string> => {
@@ -42,8 +43,9 @@ export const analyzeAudioContent = async (mediaBlob: Blob): Promise<string> => {
       请使用中文回答，保持专业且简洁。
     `;
 
+    // Updated to use the recommended gemini-3-flash-preview model
     const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3-flash-preview',
       contents: {
         parts: [
           {

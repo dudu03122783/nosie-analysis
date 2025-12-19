@@ -235,6 +235,17 @@ export const StaticSpectrogram: React.FC<StaticSpectrogramProps> = ({
 
   return (
     <div className="relative w-full h-full bg-slate-950 rounded-lg overflow-hidden border border-slate-700 flex flex-col">
+       {!audioBuffer && !isGenerating && (
+         <div className="absolute inset-0 flex items-center justify-center text-slate-500 z-10 p-8 text-center bg-slate-900/40">
+           <div className="flex flex-col items-center gap-4">
+             <svg className="w-16 h-16 text-slate-700 animate-pulse" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3" />
+             </svg>
+             <p className="text-sm">请从左侧导入音视频文件<br/>全景频谱图将自动在此生成</p>
+           </div>
+         </div>
+       )}
+
        <div className="absolute top-0 right-0 z-30 bg-black/70 px-2 py-1 text-[9px] text-slate-400 backdrop-blur rounded-bl border-b border-l border-slate-700 pointer-events-none">
           {resolution && (
              <>精度: {resolution.freqRes.toFixed(2)} Hz/px | {resolution.timeRes.toFixed(1)} ms/px</>
