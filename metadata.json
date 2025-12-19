@@ -1,5 +1,5 @@
 {
-  "name": "SpectralAI - 音频频谱分析仪",
+  "name": "nosie-anaylsis",
   "description": "专业级音视频频谱分析仪，支持上传视频和音频文件，结合 Gemini AI 进行智能声学分析。",
   "requestFramePermissions": []
 }
