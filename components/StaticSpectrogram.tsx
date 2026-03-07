@@ -238,6 +238,23 @@ export const StaticSpectrogram: React.FC<StaticSpectrogramProps> = ({
     ? canvasRef.current.height - (currentTime * ppsRef.current) 
     : -100;
 
+  // Auto-scroll to keep playhead in view
+  useEffect(() => {
+    if (containerRef.current && playheadY >= 0) {
+      const container = containerRef.current;
+      const halfHeight = container.clientHeight / 2;
+      // Scroll so playhead is centered
+      // Note: scrollTop 0 is at the top. playheadY is distance from top of canvas.
+      // We want container.scrollTop to be such that playheadY is in the middle.
+      // But we only want to auto-scroll if we are playing (currentTime changing)
+      // We can check if the playhead is out of the "viewing window" or just always center it.
+      // Always centering gives a smooth "following" effect.
+      
+      // Check if we need to scroll (optional optimization, but centering is good)
+      container.scrollTop = playheadY - halfHeight;
+    }
+  }, [currentTime, playheadY]);
+
   return (
     <div className="relative w-full h-full bg-slate-950 rounded-lg overflow-hidden border border-slate-700 flex flex-col">
        {!audioBuffer && !isGenerating && (

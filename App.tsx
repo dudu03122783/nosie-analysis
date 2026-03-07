@@ -48,26 +48,42 @@ const App: React.FC = () => {
 
     const magnitudes = fftHelper.calculate(chunk);
     
-    // Find Peak
-    let maxMag = 0;
-    let maxIndex = 0;
+    // Find Peaks (Local Maxima)
+    const peaks: { index: number, mag: number }[] = [];
+    let sumMag = 0;
+    
     for (let i = 0; i < magnitudes.length; i++) {
-        if (magnitudes[i] > maxMag) {
-            maxMag = magnitudes[i];
-            maxIndex = i;
+        sumMag += magnitudes[i];
+        
+        // Simple local maxima check
+        if (i > 0 && i < magnitudes.length - 1) {
+            if (magnitudes[i] > magnitudes[i-1] && magnitudes[i] > magnitudes[i+1]) {
+                peaks.push({ index: i, mag: magnitudes[i] });
+            }
         }
     }
-
+    
+    // Sort peaks by magnitude descending
+    peaks.sort((a, b) => b.mag - a.mag);
+    
+    // Get Top 3
+    const topPeaks = peaks.slice(0, 3);
+    
     const nyquist = sampleRate / 2;
     const hzPerBin = nyquist / (settings.fftSize / 2);
-    const peakFreq = maxIndex * hzPerBin;
     
-    // Calculate dB
-    const dbfs = 20 * Math.log10(maxMag + 1e-6);
+    const formattedPeaks = topPeaks.map(p => ({
+        freq: p.index * hzPerBin,
+        db: 20 * Math.log10(p.mag + 1e-6)
+    }));
     
+    // Calculate Noise Level (Average Magnitude)
+    const avgMag = sumMag / magnitudes.length;
+    const noiseDb = 20 * Math.log10(avgMag + 1e-6);
+
     return {
-        peakFreq,
-        peakDb: dbfs,
+        peaks: formattedPeaks,
+        noiseDb,
         timestamp: currentTime
     };
   }, [audioBuffer, currentTime, settings.fftSize, fftHelper]);
@@ -371,16 +387,32 @@ const App: React.FC = () => {
                             <span className="text-[10px] text-slate-400">当前时间</span>
                             <span className="text-xs font-mono text-blue-300">{currentTime.toFixed(6)}s</span>
                         </div>
-                        <div className="flex justify-between items-center bg-slate-900/50 p-2 rounded border border-slate-700/50">
-                            <span className="text-[10px] text-slate-400">峰值频率</span>
-                            <span className="text-xs font-mono text-green-300">
-                                {currentFrameStats ? currentFrameStats.peakFreq.toFixed(2) + ' Hz' : '--'}
-                            </span>
+                        
+                        {/* Peak Frequency Table */}
+                        <div className="bg-slate-900/50 p-2 rounded border border-slate-700/50">
+                            <div className="flex justify-between text-[10px] text-slate-500 mb-1 border-b border-slate-700 pb-1">
+                                <span>排名</span>
+                                <span>频率 (Hz)</span>
+                                <span>强度</span>
+                            </div>
+                            {currentFrameStats && currentFrameStats.peaks.length > 0 ? (
+                                currentFrameStats.peaks.map((peak, idx) => (
+                                    <div key={idx} className="flex justify-between text-[10px] py-0.5 border-b border-slate-800/50 last:border-0">
+                                        <span className={`font-bold w-8 ${idx === 0 ? 'text-green-400' : 'text-slate-500'}`}>#{idx + 1}</span>
+                                        <span className="font-mono text-slate-300 flex-1 text-right pr-4">{peak.freq.toFixed(2)}</span>
+                                        <span className="font-mono text-orange-400 w-16 text-right">{formatDb(peak.db)}</span>
+                                    </div>
+                                ))
+                            ) : (
+                                <div className="text-[10px] text-slate-600 text-center py-2">--</div>
+                            )}
                         </div>
+
+                        {/* Noise Level */}
                         <div className="flex justify-between items-center bg-slate-900/50 p-2 rounded border border-slate-700/50">
-                            <span className="text-[10px] text-slate-400">峰值强度</span>
-                            <span className="text-xs font-mono text-orange-400 font-bold">
-                                {currentFrameStats ? formatDb(currentFrameStats.peakDb) : '--'}
+                            <span className="text-[10px] text-slate-400">平均底噪</span>
+                            <span className="text-xs font-mono text-slate-400">
+                                {currentFrameStats ? formatDb(currentFrameStats.noiseDb) : '--'}
                             </span>
                         </div>
                     </div>
