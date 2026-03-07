@@ -82,8 +82,10 @@ export class FFTHelper {
 
     // Calculate magnitudes
     const magnitudes = new Float32Array(size / 2);
+    // Normalize by dividing by (size / 2) to get amplitude in 0-1 range for full scale signals
+    const normFactor = 2.0 / size; 
     for (let i = 0; i < size / 2; i++) {
-      magnitudes[i] = Math.sqrt(real[i] * real[i] + imag[i] * imag[i]);
+      magnitudes[i] = Math.sqrt(real[i] * real[i] + imag[i] * imag[i]) * normFactor;
     }
     
     return magnitudes;

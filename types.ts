@@ -5,6 +5,7 @@ export interface SpectrogramSettings {
   smoothingTimeConstant: number;
   sensitivity: number; // Gain multiplier
   speed: number; // Scroll speed
+  displayMode: 'db' | 'dbfs'; // dB (SPL-like, positive) or dBFS (negative)
 }
 
 export interface AnalysisResult {

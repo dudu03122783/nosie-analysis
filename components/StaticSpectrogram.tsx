@@ -220,7 +220,12 @@ export const StaticSpectrogram: React.FC<StaticSpectrogramProps> = ({
       const binIdx = Math.floor(freq / hzPerBin);
       const mag = magnitudes[binIdx] || 0;
       const dbValue = 20 * Math.log10(mag + 1e-6);
-      dbStr = dbValue.toFixed(1);
+      
+      if (settings.displayMode === 'db') {
+          dbStr = (dbValue + 100).toFixed(1) + ' dB';
+      } else {
+          dbStr = dbValue.toFixed(1) + ' dBFS';
+      }
     }
     
     setHoverInfo({ x, y, time, freq, db: dbStr });
@@ -293,7 +298,7 @@ export const StaticSpectrogram: React.FC<StaticSpectrogramProps> = ({
                  </div>
                  <div className="flex justify-between items-center">
                    <span className="text-slate-400">强度:</span>
-                   <span className="font-mono text-orange-400 font-bold">{hoverInfo.db} dB</span>
+                   <span className="font-mono text-orange-400 font-bold">{hoverInfo.db}</span>
                  </div>
                </div>
              </>

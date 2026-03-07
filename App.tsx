@@ -1,21 +1,23 @@
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Spectrogram } from './components/Spectrogram'; 
 import { StaticSpectrogram } from './components/StaticSpectrogram';
 import { SpectrogramSettings } from './types';
 import { analyzeAudioContent } from './services/geminiService';
+import { FFTHelper } from './utils/fft';
 
 const App: React.FC = () => {
   // --- State ---
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [settings, setSettings] = useState<SpectrogramSettings>({
-    minFrequency: 100, 
-    maxFrequency: 500, 
-    fftSize: 8192,     
+    minFrequency: 50, 
+    maxFrequency: 1000, 
+    fftSize: 16384,     
     smoothingTimeConstant: 0.0,
     sensitivity: 1.5,
     speed: 2,
+    displayMode: 'dbfs', // Default to dBFS
   });
   const [aiResult, setAiResult] = useState<{loading: boolean, text: string | null}>({ loading: false, text: null });
   const [fileName, setFileName] = useState<string>("");
@@ -24,6 +26,52 @@ const App: React.FC = () => {
   // --- Refs ---
   const fileInputRef = useRef<HTMLInputElement>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
+  
+  // --- Memoized Helpers ---
+  const fftHelper = useMemo(() => new FFTHelper(settings.fftSize), [settings.fftSize]);
+
+  // --- Derived State for Current Frame ---
+  const currentFrameStats = useMemo(() => {
+    if (!audioBuffer) return null;
+
+    const sampleRate = audioBuffer.sampleRate;
+    const startSample = Math.floor(currentTime * sampleRate);
+    const rawData = audioBuffer.getChannelData(0);
+    
+    // Safety check
+    if (startSample < 0 || startSample >= rawData.length) return null;
+
+    const chunk = rawData.slice(startSample, startSample + settings.fftSize);
+    
+    // Need full chunk for FFT
+    if (chunk.length < settings.fftSize) return null;
+
+    const magnitudes = fftHelper.calculate(chunk);
+    
+    // Find Peak
+    let maxMag = 0;
+    let maxIndex = 0;
+    for (let i = 0; i < magnitudes.length; i++) {
+        if (magnitudes[i] > maxMag) {
+            maxMag = magnitudes[i];
+            maxIndex = i;
+        }
+    }
+
+    const nyquist = sampleRate / 2;
+    const hzPerBin = nyquist / (settings.fftSize / 2);
+    const peakFreq = maxIndex * hzPerBin;
+    
+    // Calculate dB
+    const dbfs = 20 * Math.log10(maxMag + 1e-6);
+    
+    return {
+        peakFreq,
+        peakDb: dbfs,
+        timestamp: currentTime
+    };
+  }, [audioBuffer, currentTime, settings.fftSize, fftHelper]);
+
 
   // Initialize Audio Context once
   useEffect(() => {
@@ -94,6 +142,14 @@ const App: React.FC = () => {
     }
   };
 
+  // Helper to format dB based on mode
+  const formatDb = (val: number) => {
+      if (settings.displayMode === 'db') {
+          return (val + 100).toFixed(2) + ' dB';
+      }
+      return val.toFixed(2) + ' dBFS';
+  };
+
   return (
     <div className="flex flex-col h-screen bg-slate-900 text-slate-200 font-sans overflow-hidden">
       
@@ -125,7 +181,7 @@ const App: React.FC = () => {
       <div className="flex-1 flex overflow-hidden">
         
         {/* Sidebar Controls */}
-        <aside className="w-72 bg-slate-800 border-r border-slate-700 p-4 overflow-y-auto flex flex-col gap-6 scrollbar-thin">
+        <aside className="w-72 bg-slate-800 border-r border-slate-700 p-4 overflow-y-auto flex flex-col gap-6 scrollbar-thin shrink-0">
           
           {/* File Info */}
           <div className="flex flex-col gap-2">
@@ -165,6 +221,26 @@ const App: React.FC = () => {
           <div className="flex flex-col gap-4">
              <h2 className="text-xs font-bold text-slate-400 uppercase tracking-wider">显示设置</h2>
              
+             <div className="space-y-1">
+                <div className="flex justify-between text-xs">
+                    <span className="text-slate-400">显示模式</span>
+                </div>
+                <div className="flex bg-slate-900 rounded p-1 border border-slate-700">
+                    <button 
+                        onClick={() => setSettings({...settings, displayMode: 'dbfs'})}
+                        className={`flex-1 text-xs py-1 rounded ${settings.displayMode === 'dbfs' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                    >
+                        dBFS
+                    </button>
+                    <button 
+                        onClick={() => setSettings({...settings, displayMode: 'db'})}
+                        className={`flex-1 text-xs py-1 rounded ${settings.displayMode === 'db' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                    >
+                        dB (SPL)
+                    </button>
+                </div>
+             </div>
+
              <div className="space-y-1">
                <div className="flex justify-between text-xs">
                  <span className="text-slate-400">频率范围 (Hz)</span>
@@ -239,18 +315,18 @@ const App: React.FC = () => {
                 />
              </div>
   
-             {/* Color Scale Legend with dB Markings */}
+             {/* Color Scale Legend (Vertical) */}
              <div className="w-16 flex flex-col items-center justify-between py-6 bg-slate-800 rounded-lg border border-slate-700 shadow-inner h-full shrink-0 pr-1">
-               <div className="text-[10px] text-slate-400 font-bold mb-1">分贝 (dB)</div>
+               <div className="text-[10px] text-slate-400 font-bold mb-1">分贝 ({settings.displayMode === 'db' ? 'dB' : 'dBFS'})</div>
                <div className="flex-1 w-full flex">
                  {/* Legend Scale */}
                  <div className="w-2/5 flex flex-col justify-between text-[9px] text-slate-500 font-mono items-end pr-1 h-full">
-                    <span>0</span>
-                    <span>-20</span>
-                    <span>-40</span>
-                    <span>-60</span>
-                    <span>-80</span>
-                    <span>-100</span>
+                    <span>{settings.displayMode === 'db' ? '100' : '0'}</span>
+                    <span>{settings.displayMode === 'db' ? '80' : '-20'}</span>
+                    <span>{settings.displayMode === 'db' ? '60' : '-40'}</span>
+                    <span>{settings.displayMode === 'db' ? '40' : '-60'}</span>
+                    <span>{settings.displayMode === 'db' ? '20' : '-80'}</span>
+                    <span>{settings.displayMode === 'db' ? '0' : '-100'}</span>
                  </div>
                  {/* Gradient Bar */}
                  <div className="flex-1 rounded border border-slate-600 relative">
@@ -269,6 +345,70 @@ const App: React.FC = () => {
                  </div>
                </div>
                <div className="text-[9px] text-slate-500 font-mono mt-2 uppercase tracking-tighter">强度</div>
+             </div>
+
+             {/* Right Side Data Panel */}
+             <div className="w-64 flex flex-col bg-slate-800 rounded-lg border border-slate-700 shadow-inner h-full shrink-0 overflow-hidden">
+               
+               {/* Header */}
+               <div className="p-3 border-b border-slate-700 bg-slate-900/50">
+                  <h3 className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
+                    <div className="w-2 h-2 bg-orange-500 rounded-full animate-pulse"></div>
+                    实时数据监测
+                  </h3>
+                  <div className="text-[10px] text-slate-500 mt-1 font-mono truncate">
+                    {fileName || "No File"}
+                  </div>
+               </div>
+
+               {/* Stats Grid */}
+               <div className="flex-1 p-4 flex flex-col gap-4 overflow-y-auto">
+                  
+                  <div className="space-y-2">
+                    <div className="text-[10px] text-slate-500 uppercase tracking-wider font-bold">当前帧信息</div>
+                    <div className="grid grid-cols-1 gap-2">
+                        <div className="flex justify-between items-center bg-slate-900/50 p-2 rounded border border-slate-700/50">
+                            <span className="text-[10px] text-slate-400">当前时间</span>
+                            <span className="text-xs font-mono text-blue-300">{currentTime.toFixed(6)}s</span>
+                        </div>
+                        <div className="flex justify-between items-center bg-slate-900/50 p-2 rounded border border-slate-700/50">
+                            <span className="text-[10px] text-slate-400">峰值频率</span>
+                            <span className="text-xs font-mono text-green-300">
+                                {currentFrameStats ? currentFrameStats.peakFreq.toFixed(2) + ' Hz' : '--'}
+                            </span>
+                        </div>
+                        <div className="flex justify-between items-center bg-slate-900/50 p-2 rounded border border-slate-700/50">
+                            <span className="text-[10px] text-slate-400">峰值强度</span>
+                            <span className="text-xs font-mono text-orange-400 font-bold">
+                                {currentFrameStats ? formatDb(currentFrameStats.peakDb) : '--'}
+                            </span>
+                        </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="text-[10px] text-slate-500 uppercase tracking-wider font-bold">参数配置</div>
+                    <div className="grid grid-cols-1 gap-1 text-[10px]">
+                        <div className="flex justify-between text-slate-400">
+                            <span>采样率:</span>
+                            <span className="font-mono text-slate-300">{audioBuffer?.sampleRate || 48000} Hz</span>
+                        </div>
+                        <div className="flex justify-between text-slate-400">
+                            <span>FFT 尺寸:</span>
+                            <span className="font-mono text-slate-300">{settings.fftSize}</span>
+                        </div>
+                        <div className="flex justify-between text-slate-400">
+                            <span>窗函数:</span>
+                            <span className="font-mono text-slate-300">Hanning</span>
+                        </div>
+                         <div className="flex justify-between text-slate-400">
+                            <span>重叠率:</span>
+                            <span className="font-mono text-slate-300">50%</span>
+                        </div>
+                    </div>
+                  </div>
+
+               </div>
              </div>
           </div>
 
