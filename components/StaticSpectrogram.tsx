@@ -2,12 +2,14 @@ import React, { useEffect, useRef, useState, useMemo } from 'react';
 import { SpectrogramSettings } from '../types';
 import { PALETTE } from '../utils/colorMap';
 import { FFTHelper } from '../utils/fft';
+import { ReferenceLine } from '../utils/traction';
 
 interface StaticSpectrogramProps {
   audioBuffer: AudioBuffer | null;
   settings: SpectrogramSettings;
   currentTime: number;
   onSeek: (time: number) => void;
+  referenceLines?: ReferenceLine[];
 }
 
 const calculateTicks = (min: number, max: number, maxTicks: number) => {
@@ -35,7 +37,8 @@ export const StaticSpectrogram: React.FC<StaticSpectrogramProps> = ({
   audioBuffer,
   settings,
   currentTime,
-  onSeek
+  onSeek,
+  referenceLines = []
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -80,7 +83,7 @@ export const StaticSpectrogram: React.FC<StaticSpectrogramProps> = ({
     canvas.height = Math.max(targetHeight, 200);
     canvas.width = containerRef.current.clientWidth;
 
-    ctx.fillStyle = '#000020';
+    ctx.fillStyle = '#02081f';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     const nyquist = sampleRate / 2;
@@ -101,7 +104,7 @@ export const StaticSpectrogram: React.FC<StaticSpectrogramProps> = ({
     const data = imgData.data;
 
     for (let i = 0; i < data.length; i += 4) {
-      data[i] = 0; data[i + 1] = 0; data[i + 2] = 32; data[i + 3] = 255; 
+      data[i] = 2; data[i + 1] = 8; data[i + 2] = 36; data[i + 3] = 255; 
     }
 
     let currentStep = 0;
@@ -256,91 +259,78 @@ export const StaticSpectrogram: React.FC<StaticSpectrogramProps> = ({
   }, [currentTime, playheadY]);
 
   return (
-    <div className="relative w-full h-full bg-slate-950 rounded-lg overflow-hidden border border-slate-700 flex flex-col">
+    <div className="detail-wrap">
        {!audioBuffer && !isGenerating && (
-         <div className="absolute inset-0 flex items-center justify-center text-slate-500 z-10 p-8 text-center bg-slate-900/40">
-           <div className="flex flex-col items-center gap-4">
-             <svg className="w-16 h-16 text-slate-700 animate-pulse" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3" />
-             </svg>
-             <p className="text-sm">请从左侧导入音视频文件<br/>全景频谱图将自动在此生成</p>
-           </div>
+         <div className="empty-state">
+           <div className="empty-orb" />
+           <p>导入音视频后，这里会生成可滚动的细节频谱</p>
+           <span>纵轴是时间（从下往上）· 横轴是频率 · 点击可定位播放</span>
          </div>
        )}
 
-       <div className="absolute top-0 right-0 z-30 bg-black/70 px-2 py-1 text-[9px] text-slate-400 backdrop-blur rounded-bl border-b border-l border-slate-700 pointer-events-none">
-          {resolution && (
-             <>精度: {resolution.freqRes.toFixed(2)} Hz/px | {resolution.timeRes.toFixed(1)} ms/px</>
-          )}
-       </div>
+       {resolution && (
+         <div className="detail-badge">
+            精度 {resolution.freqRes.toFixed(2)} Hz/px · {resolution.timeRes.toFixed(1)} ms/px
+         </div>
+       )}
 
        {isGenerating && (
-         <div className="absolute inset-0 bg-black/60 z-20 flex items-center justify-center flex-col gap-2 backdrop-blur-sm">
-            <div className="text-blue-400 font-bold animate-pulse">正在构建高精度网格...</div>
-            <div className="w-64 h-2 bg-slate-700 rounded-full overflow-hidden">
-              <div className="h-full bg-blue-500 transition-all duration-75 ease-out" style={{ width: `${progress * 100}%` }} />
-            </div>
+         <div className="generating">
+            <span>正在构建细节频谱… {Math.round(progress * 100)}%</span>
+            <div className="progress-track"><div style={{ width: `${progress * 100}%` }} /></div>
          </div>
        )}
 
-       <div ref={containerRef} className="flex-1 relative overflow-y-auto scrollbar-thin bg-[#000020] cursor-crosshair">
-          <canvas 
+       <div ref={containerRef} className="detail-scroll">
+          <canvas
             ref={canvasRef}
-            className="block w-full"
             onMouseMove={handleMouseMove}
             onMouseLeave={handleMouseLeave}
             onClick={handleClick}
           />
-          
+
           {hoverInfo && !isGenerating && (
              <>
-               <div className="absolute left-0 right-0 h-[1px] bg-white/30 pointer-events-none" style={{ top: hoverInfo.y }} />
-               <div className="absolute top-0 bottom-0 w-[1px] bg-white/30 pointer-events-none" style={{ left: hoverInfo.x }} />
-               
-               <div 
-                 className="absolute z-40 bg-slate-900/95 text-white text-[11px] p-2 rounded border border-blue-500 shadow-2xl pointer-events-none whitespace-nowrap flex flex-col gap-1 min-w-[100px]"
-                 style={{ 
-                   left: hoverInfo.x + 15, 
-                   top: hoverInfo.y - 45,
-                   transform: hoverInfo.x > (canvasRef.current?.width || 0) - 150 ? 'translateX(-110%)' : 'none'
+               <div className="hover-line-h" style={{ top: hoverInfo.y }} />
+               <div className="hover-line-v" style={{ left: hoverInfo.x }} />
+               <div
+                 className="hover-tip"
+                 style={{
+                   left: hoverInfo.x + 15,
+                   top: Math.max(8, hoverInfo.y - 64),
+                   transform: hoverInfo.x > (canvasRef.current?.width || 0) - 170 ? 'translateX(-115%)' : undefined
                  }}
                >
-                 <div className="flex justify-between items-center border-b border-slate-700 pb-1 mb-1">
-                   <span className="text-slate-400">频率:</span>
-                   <span className="font-mono text-blue-300 font-bold">{hoverInfo.freq.toFixed(1)} Hz</span>
-                 </div>
-                 <div className="flex justify-between items-center">
-                   <span className="text-slate-400">时间:</span>
-                   <span className="font-mono text-slate-300">{hoverInfo.time.toFixed(3)} s</span>
-                 </div>
-                 <div className="flex justify-between items-center">
-                   <span className="text-slate-400">强度:</span>
-                   <span className="font-mono text-orange-400 font-bold">{hoverInfo.db}</span>
-                 </div>
+                 <span>时间 {hoverInfo.time.toFixed(3)} s · 强度 {hoverInfo.db}</span>
+                 <strong>{hoverInfo.freq.toFixed(1)} Hz</strong>
                </div>
              </>
           )}
 
-          {!isGenerating && playheadY >= 0 && playheadY <= (canvasRef.current?.height || 0) && (
-             <div 
-               className="absolute left-0 right-0 h-[1px] bg-red-500 shadow-[0_0_10px_rgba(255,0,0,1)] z-10 pointer-events-none"
-               style={{ top: playheadY }}
-             />
+          {!isGenerating && audioBuffer && playheadY >= 0 && playheadY <= (canvasRef.current?.height || 0) && (
+             <div className="detail-playhead" style={{ top: playheadY }} />
           )}
        </div>
 
-       <div className="h-6 bg-slate-900 border-t border-slate-700 shrink-0 z-20 relative shadow-lg overflow-hidden">
+       {referenceLines
+         .filter((l) => l.freq >= settings.minFrequency && l.freq <= settings.maxFrequency)
+         .map((l) => {
+           const leftPct = ((l.freq - settings.minFrequency) / (settings.maxFrequency - settings.minFrequency)) * 100;
+           return (
+             <div key={l.id} className="ref-line-v" style={{ left: `${leftPct}%`, borderLeftColor: l.color, borderLeftStyle: l.dashed ? 'dashed' : 'solid' }}>
+               <span className="ref-label ref-label-v" style={{ color: l.color, borderColor: l.color }}>
+                 {l.label} {l.freq.toFixed(l.freq < 10 ? 2 : 1)}Hz
+               </span>
+             </div>
+           );
+         })}
+
+       <div className="detail-axis">
           {axisLabels.map((hz) => {
              const leftPct = ((hz - settings.minFrequency) / (settings.maxFrequency - settings.minFrequency)) * 100;
              if (leftPct < 0 || leftPct > 100) return null;
              return (
-               <div 
-                 key={hz} 
-                 className="absolute top-1 text-[10px] text-slate-400 font-mono -translate-x-1/2 border-l border-slate-700 pl-1 h-3 leading-none"
-                 style={{ left: `${leftPct}%` }}
-               >
-                 {hz}
-               </div>
+               <span key={hz} style={{ left: `${leftPct}%` }}>{hz} Hz</span>
              )
           })}
        </div>

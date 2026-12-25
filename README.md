@@ -1,20 +1,38 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# 噪音频谱分析 · Noise Spectrum Lab
 
-# Run and deploy your AI Studio app
+本地运行的噪音 / 音频频谱分析工具。导入一段录音或视频后，可以在一屏内看完整段噪音的频率分布，也可以滚动查看高精度细节。文件只在本机浏览器中处理，不会上传。
 
-This contains everything you need to run your app locally.
+## 最简单的运行方式（Windows）
 
-View your app in AI Studio: https://ai.studio/apps/6b3e26ff-f5b3-4885-b7b7-21e0d3c19a2e
+双击 **`run.bat`** 即可。它会打开预先打包好的单文件版 `standalone.html`，不需要安装 Node.js，也不需要联网。
 
-## Run Locally
+也可以直接双击 `standalone.html` 用浏览器打开。
 
-**Prerequisites:**  Node.js
+## 功能
 
+- **全局频谱总览**：整个文件压进一屏——横轴是全程时间，纵轴是频率，颜色越亮噪音越强；有播放位置线，点击任意位置跳转播放；可导出 PNG 图片。
+- **全局平均频谱**：独立的页签卡片，整段录音的平均频谱（蓝色面积）与最大频谱（浅色线），自动标出全程主导频率。
+- **细节滚动**：原来的高精度频谱图，纵轴时间、横轴频率，可滚动、悬停查看频率 / 时间 / 强度，点击定位。
+- 频率范围预设（低频 / 常用 / 人声 / 全频）与自定义范围、色彩强度、FFT 精度、dBFS / dB 切换。
+- 三个视图（全局总览 / 细节滚动 / 全局平均频谱）为页签切换，每个画面占满整块区域；当前时刻峰值频率与平均底噪在总览和细节滚动视图右侧实时显示。
+- 左侧功能区可通过左上角按钮隐藏 / 显示，状态会被记住。
+- **曳引机理论频率参考线**（与 ELE-VibraSense4 相同）：左侧菜单选择曳引机型号（内置 29 条机种参数）、绕绳比、额定速度、钢丝绳类型（普通 / Sflex），自动算出 F1 钢丝绳咬合、F2 吊轮咬合、F3 绳轮、FS 转矩脉动（槽数）、1f 马达基频、2f、6f 参考线，叠加在三个视图上辅助观察；可整体显示 / 隐藏，也可按分组开关，并可一键把频率范围适配到参考线。
+- 可选的 Gemini 智能诊断（折叠在左侧栏底部，需要 API Key，见下）。
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+## 开发者运行方式
+
+需要 Node.js：
+
+```bash
+npm install
+npm run dev        # 开发服务器 http://127.0.0.1:3000
+npm run standalone # 重新打包单文件版 standalone.html
+```
+
+Windows 下也可以双击 `run-dev.bat` 启动开发服务器。
+
+智能诊断功能需要在 `.env.local` 中设置 `GEMINI_API_KEY`；不使用该功能时无需配置，其余功能全部离线可用。
+
+## 技术说明
+
+React + Vite + TypeScript，FFT 为本地实现的 Cooley–Tukey + Hanning 窗。界面为深海军蓝毛玻璃风格，频谱图保持噪音分析的经典蓝色色谱（深蓝 → 蓝 → 青 → 绿 → 黄 → 红）。

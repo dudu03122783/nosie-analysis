@@ -1,462 +1,589 @@
-
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Spectrogram } from './components/Spectrogram'; 
 import { StaticSpectrogram } from './components/StaticSpectrogram';
+import { OverviewSpectrogram } from './components/OverviewSpectrogram';
+import { OverallSpectrum } from './components/OverallSpectrum';
 import { SpectrogramSettings } from './types';
 import { analyzeAudioContent } from './services/geminiService';
 import { FFTHelper } from './utils/fft';
+import { SPECTRUM_GRADIENT } from './utils/colorMap';
+import {
+  TractionParams, TractionGroups, DEFAULT_GROUPS,
+  getMachineSpecs, calculateMachineFreqs, tractionReferenceLines,
+} from './utils/traction';
+
+type ViewMode = 'overview' | 'detail' | 'spectrum';
+
+const FREQ_PRESETS: Array<{ label: string; min: number; max: number }> = [
+  { label: '低频 20–500', min: 20, max: 500 },
+  { label: '常用 50–1000', min: 50, max: 1000 },
+  { label: '人声 80–4000', min: 80, max: 4000 },
+  { label: '全频 20–12000', min: 20, max: 12000 },
+];
+
+const fmtTime = (s: number) => {
+  if (!isFinite(s) || s < 0) return '0:00';
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${m}:${sec.toString().padStart(2, '0')}`;
+};
+
+/** Soft drifting particles + wave lines behind the glass panels. */
+const AmbientBackground: React.FC = () => {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+    let raf = 0;
+    let w = 0, h = 0;
+    const resize = () => {
+      w = canvas.width = canvas.clientWidth;
+      h = canvas.height = canvas.clientHeight;
+    };
+    resize();
+    window.addEventListener('resize', resize);
+
+    const dots = Array.from({ length: 70 }, () => ({
+      x: Math.random(), y: Math.random(),
+      r: 0.6 + Math.random() * 1.9,
+      vx: (Math.random() - 0.5) * 0.00022,
+      vy: -0.00012 - Math.random() * 0.0003,
+      warm: Math.random(),
+    }));
+    let t = 0;
+    const draw = () => {
+      t += 0.004;
+      ctx.clearRect(0, 0, w, h);
+      // slow sine ribbons, like distant sound waves
+      for (let k = 0; k < 3; k++) {
+        ctx.beginPath();
+        for (let x = 0; x <= w; x += 14) {
+          const y = h * (0.72 + k * 0.09)
+            + Math.sin(x * 0.004 + t * (1 + k * 0.4) + k * 2.1) * (26 - k * 6)
+            + Math.sin(x * 0.011 - t * 1.6) * 8;
+          if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = `rgba(56,189,248,${0.10 - k * 0.028})`;
+        ctx.lineWidth = 1.4 - k * 0.3;
+        ctx.stroke();
+      }
+      for (const d of dots) {
+        d.x += d.vx; d.y += d.vy;
+        if (d.y < -0.02) { d.y = 1.02; d.x = Math.random(); }
+        if (d.x < -0.02) d.x = 1.02;
+        if (d.x > 1.02) d.x = -0.02;
+        const tw = 0.35 + 0.65 * Math.abs(Math.sin(t * 2 + d.warm * 9));
+        ctx.beginPath();
+        ctx.arc(d.x * w, d.y * h, d.r, 0, Math.PI * 2);
+        ctx.fillStyle = d.warm > 0.72
+          ? `rgba(94,234,212,${0.35 * tw})`
+          : `rgba(125,211,252,${0.5 * tw})`;
+        ctx.fill();
+      }
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => { cancelAnimationFrame(raf); window.removeEventListener('resize', resize); };
+  }, []);
+  return <canvas ref={ref} className="ambient" aria-hidden="true" />;
+};
 
 const App: React.FC = () => {
-  // --- State ---
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [view, setView] = useState<ViewMode>('overview');
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    try { return localStorage.getItem('noise-lab-sidebar') !== 'closed'; } catch { return true; }
+  });
+  const toggleSidebar = () => {
+    setSidebarOpen((open) => {
+      try { localStorage.setItem('noise-lab-sidebar', open ? 'closed' : 'open'); } catch { /* ignore */ }
+      return !open;
+    });
+  };
   const [settings, setSettings] = useState<SpectrogramSettings>({
-    minFrequency: 50, 
-    maxFrequency: 1000, 
-    fftSize: 16384,     
+    minFrequency: 50,
+    maxFrequency: 1000,
+    fftSize: 8192,
     smoothingTimeConstant: 0.0,
     sensitivity: 1.5,
     speed: 2,
-    displayMode: 'dbfs', // Default to dBFS
+    displayMode: 'dbfs',
   });
-  const [aiResult, setAiResult] = useState<{loading: boolean, text: string | null}>({ loading: false, text: null });
-  const [fileName, setFileName] = useState<string>("");
+  const [refEnabled, setRefEnabled] = useState<boolean>(() => {
+    try { return localStorage.getItem('noise-lab-ref-lines') !== 'off'; } catch { return true; }
+  });
+  const machineSpecs = useMemo(() => getMachineSpecs(), []);
+  const uniqueModels = useMemo(
+    () => Array.from(new Set(machineSpecs.map((m) => m.model))).sort(),
+    [machineSpecs],
+  );
+  const [traction, setTraction] = useState<TractionParams>(() => {
+    const fallback: TractionParams = {
+      model: uniqueModels[0] || '',
+      roping: 2,
+      ratedSpeed: 1.0,
+      ropeType: 'normal',
+    };
+    try {
+      const raw = localStorage.getItem('noise-lab-traction-v2');
+      return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
+    } catch { return fallback; }
+  });
+  const [refGroups, setRefGroups] = useState<TractionGroups>(DEFAULT_GROUPS);
+  useEffect(() => {
+    try {
+      localStorage.setItem('noise-lab-traction-v2', JSON.stringify(traction));
+      localStorage.setItem('noise-lab-ref-lines', refEnabled ? 'on' : 'off');
+    } catch { /* ignore */ }
+  }, [traction, refEnabled]);
+  // Same lookup as ELE-VibraSense4: spec by model name, roping overridden by user.
+  const activeSpec = useMemo(() => {
+    const base = machineSpecs.find((m) => m.model === traction.model);
+    return base ? { ...base, roping: traction.roping } : null;
+  }, [machineSpecs, traction.model, traction.roping]);
+  const theoFreqs = useMemo(
+    () => (activeSpec && traction.ratedSpeed > 0
+      ? calculateMachineFreqs(activeSpec, traction.ratedSpeed, traction.ropeType)
+      : null),
+    [activeSpec, traction.ratedSpeed, traction.ropeType],
+  );
+  const referenceLines = useMemo(
+    () => (refEnabled ? tractionReferenceLines(theoFreqs, refGroups) : []),
+    [refEnabled, theoFreqs, refGroups],
+  );
+  const fitRangeToReferenceLines = () => {
+    const all = tractionReferenceLines(theoFreqs, refGroups);
+    if (!all.length) return;
+    const lo = Math.min(...all.map((l) => l.freq));
+    const hi = Math.max(...all.map((l) => l.freq));
+    setSettings((prev) => ({
+      ...prev,
+      minFrequency: Math.max(0, Math.floor(lo * 0.5)),
+      maxFrequency: Math.ceil(hi * 1.15),
+    }));
+  };
+  const [aiResult, setAiResult] = useState<{ loading: boolean; text: string | null }>({ loading: false, text: null });
+  const [fileName, setFileName] = useState('');
   const [audioBuffer, setAudioBuffer] = useState<AudioBuffer | null>(null);
-  
-  // --- Refs ---
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
-  
-  // --- Memoized Helpers ---
   const fftHelper = useMemo(() => new FFTHelper(settings.fftSize), [settings.fftSize]);
 
-  // --- Derived State for Current Frame ---
   const currentFrameStats = useMemo(() => {
     if (!audioBuffer) return null;
-
     const sampleRate = audioBuffer.sampleRate;
     const startSample = Math.floor(currentTime * sampleRate);
     const rawData = audioBuffer.getChannelData(0);
-    
-    // Safety check
     if (startSample < 0 || startSample >= rawData.length) return null;
-
-    const chunk = rawData.slice(startSample, startSample + settings.fftSize);
-    
-    // Need full chunk for FFT
-    if (chunk.length < settings.fftSize) return null;
-
+    const chunk = new Float32Array(settings.fftSize);
+    chunk.set(rawData.subarray(startSample, startSample + settings.fftSize));
     const magnitudes = fftHelper.calculate(chunk);
-    
-    // Find Peaks (Local Maxima)
-    const peaks: { index: number, mag: number }[] = [];
+    const hzPerBin = sampleRate / 2 / (settings.fftSize / 2);
+    const peaks: { index: number; mag: number }[] = [];
     let sumMag = 0;
-    
     for (let i = 0; i < magnitudes.length; i++) {
-        sumMag += magnitudes[i];
-        
-        // Simple local maxima check
-        if (i > 0 && i < magnitudes.length - 1) {
-            if (magnitudes[i] > magnitudes[i-1] && magnitudes[i] > magnitudes[i+1]) {
-                peaks.push({ index: i, mag: magnitudes[i] });
-            }
-        }
+      sumMag += magnitudes[i];
+      if (i > 0 && i < magnitudes.length - 1 && magnitudes[i] > magnitudes[i - 1] && magnitudes[i] > magnitudes[i + 1]) {
+        const freq = i * hzPerBin;
+        if (freq >= settings.minFrequency && freq <= settings.maxFrequency) peaks.push({ index: i, mag: magnitudes[i] });
+      }
     }
-    
-    // Sort peaks by magnitude descending
     peaks.sort((a, b) => b.mag - a.mag);
-    
-    // Get Top 3
-    const topPeaks = peaks.slice(0, 3);
-    
-    const nyquist = sampleRate / 2;
-    const hzPerBin = nyquist / (settings.fftSize / 2);
-    
-    const formattedPeaks = topPeaks.map(p => ({
-        freq: p.index * hzPerBin,
-        db: 20 * Math.log10(p.mag + 1e-6)
-    }));
-    
-    // Calculate Noise Level (Average Magnitude)
-    const avgMag = sumMag / magnitudes.length;
-    const noiseDb = 20 * Math.log10(avgMag + 1e-6);
-
     return {
-        peaks: formattedPeaks,
-        noiseDb,
-        timestamp: currentTime
+      peaks: peaks.slice(0, 3).map((p) => ({ freq: p.index * hzPerBin, db: 20 * Math.log10(p.mag + 1e-6) })),
+      noiseDb: 20 * Math.log10(sumMag / magnitudes.length + 1e-6),
     };
-  }, [audioBuffer, currentTime, settings.fftSize, fftHelper]);
+  }, [audioBuffer, currentTime, settings.fftSize, settings.minFrequency, settings.maxFrequency, fftHelper]);
 
-
-  // Initialize Audio Context once
   useEffect(() => {
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-    // Pass an empty options object to satisfy TypeScript constructor requirements
     audioContextRef.current = new AudioContextClass({});
   }, []);
 
-  // --- Handlers ---
-
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file && audioContextRef.current) {
-      setFileName(file.name);
-      
-      const url = URL.createObjectURL(file);
-      const media = document.getElementById('media-player') as HTMLMediaElement;
-      if (media) {
-        media.src = url;
-        media.load();
-      }
-
-      try {
-        const arrayBuffer = await file.arrayBuffer();
-        const decodedBuffer = await audioContextRef.current.decodeAudioData(arrayBuffer);
-        setAudioBuffer(decodedBuffer);
-      } catch (err) {
-        console.error("Error decoding audio data", err);
-        alert("无法解码音频文件，请确保格式正确。");
-      }
-
-      setAiResult({ loading: false, text: null });
+    if (!file || !audioContextRef.current) return;
+    setFileName(file.name);
+    setCurrentTime(0);
+    setView('overview');
+    const url = URL.createObjectURL(file);
+    const media = document.getElementById('media-player') as HTMLMediaElement;
+    if (media) { media.src = url; media.load(); }
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      const decoded = await audioContextRef.current.decodeAudioData(arrayBuffer);
+      setAudioBuffer(decoded);
+      setDuration(decoded.duration);
+    } catch (err) {
+      console.error('Error decoding audio data', err);
+      alert('无法解码这个文件，请确认它是常见的音视频格式（wav / mp3 / m4a / mp4 等）。');
     }
-  };
-
-  const handleTimeUpdate = (e: React.SyntheticEvent<HTMLMediaElement>) => {
-    setCurrentTime(e.currentTarget.currentTime);
+    setAiResult({ loading: false, text: null });
   };
 
   const handleSeek = (time: number) => {
     const media = document.getElementById('media-player') as HTMLMediaElement;
-    if (media) {
-      media.currentTime = time;
-      setCurrentTime(time);
-    }
+    if (media) { media.currentTime = time; setCurrentTime(time); }
+  };
+
+  const togglePlay = () => {
+    const media = document.getElementById('media-player') as HTMLMediaElement;
+    if (!media || !media.src) return;
+    if (media.paused) void media.play(); else media.pause();
   };
 
   const captureSnapshotAndAnalyze = async () => {
     setAiResult({ loading: true, text: null });
-    
     try {
-      let blob: Blob | null = null;
       const media = document.getElementById('media-player') as HTMLMediaElement;
       if (media && media.src) {
-         const response = await fetch(media.src);
-         blob = await response.blob();
-      }
-
-      if (blob) {
-        const analysis = await analyzeAudioContent(blob);
-        setAiResult({ loading: false, text: analysis });
+        const blob = await (await fetch(media.src)).blob();
+        setAiResult({ loading: false, text: await analyzeAudioContent(blob) });
       } else {
-        setAiResult({ loading: false, text: "没有可用的媒体数据进行分析。" });
+        setAiResult({ loading: false, text: '没有可用的媒体数据进行分析。' });
       }
     } catch (err) {
       console.error(err);
-      setAiResult({ loading: false, text: "分析时发生错误。" });
+      setAiResult({ loading: false, text: '分析时发生错误。' });
     }
   };
 
-  // Helper to format dB based on mode
-  const formatDb = (val: number) => {
-      if (settings.displayMode === 'db') {
-          return (val + 100).toFixed(2) + ' dB';
-      }
-      return val.toFixed(2) + ' dBFS';
+  const formatDb = (val: number) =>
+    settings.displayMode === 'db' ? `${(val + 100).toFixed(1)} dB` : `${val.toFixed(1)} dBFS`;
+
+  const exportOverviewPng = () => {
+    const canvas = document.querySelector<HTMLCanvasElement>('.overview-canvas-wrap canvas');
+    if (!canvas || !audioBuffer) return;
+    const a = document.createElement('a');
+    a.href = canvas.toDataURL('image/png');
+    a.download = `${fileName.replace(/\.[^.]+$/, '') || 'noise'}-全局频谱.png`;
+    a.click();
   };
 
   return (
-    <div className="flex flex-col h-screen bg-slate-900 text-slate-200 font-sans overflow-hidden">
-      
-      {/* Header */}
-      <header className="flex-none h-16 bg-slate-800 border-b border-slate-700 flex items-center justify-between px-6 shadow-md z-10">
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded bg-gradient-to-br from-blue-500 to-cyan-400 flex items-center justify-center text-white font-bold text-lg">
-            S
+    <div className="app">
+      <AmbientBackground />
+
+      <header className="header">
+        <div className="brand">
+          <button
+            className="icon-btn"
+            onClick={toggleSidebar}
+            title={sidebarOpen ? '隐藏左侧功能区' : '显示左侧功能区'}
+            aria-label={sidebarOpen ? '隐藏左侧功能区' : '显示左侧功能区'}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+              <rect x="3" y="5" width="18" height="14" rx="3" />
+              <path d="M9.5 5v14" />
+              {sidebarOpen
+                ? <path d="M15.5 9.5 13 12l2.5 2.5" />
+                : <path d="M13 9.5 15.5 12 13 14.5" />}
+            </svg>
+          </button>
+          <div className="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#bae6fd" strokeWidth="2" strokeLinecap="round">
+              <path d="M3 12h2l2-6 3 12 3-16 3 13 2-3h3" />
+            </svg>
           </div>
-          <h1 className="text-xl font-semibold tracking-wide text-white">Spectral<span className="text-blue-400">AI</span> 全景分析</h1>
+          <div>
+            <h1>噪音频谱分析</h1>
+            <p>NOISE SPECTRUM LAB</p>
+          </div>
         </div>
-        
-        <div className="flex items-center gap-4">
-          <label className="flex items-center gap-2 cursor-pointer bg-blue-600 hover:bg-blue-500 text-white text-sm px-4 py-2 rounded transition-colors shadow">
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
-            <span>导入音视频文件</span>
-            <input 
-              ref={fileInputRef}
-              type="file" 
-              accept="audio/*,video/*" 
-              onChange={handleFileUpload}
-              className="hidden"
-            />
+        <div className="header-actions">
+          <span className="local-badge">本地运行 · 文件不出本机</span>
+          <button className="btn btn-ghost" onClick={exportOverviewPng} disabled={!audioBuffer || view !== 'overview'}>
+            导出总览图 PNG
+          </button>
+          <label className="btn btn-primary">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 16V4m0 0 4 4m-4-4L8 8" /><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" />
+            </svg>
+            导入音视频文件
+            <input ref={fileInputRef} type="file" accept="audio/*,video/*" onChange={handleFileUpload} hidden />
           </label>
         </div>
       </header>
 
-      {/* Main Content */}
-      <div className="flex-1 flex overflow-hidden">
-        
-        {/* Sidebar Controls */}
-        <aside className="w-72 bg-slate-800 border-r border-slate-700 p-4 overflow-y-auto flex flex-col gap-6 scrollbar-thin shrink-0">
-          
-          {/* File Info */}
-          <div className="flex flex-col gap-2">
-             <h2 className="text-xs font-bold text-slate-400 uppercase tracking-wider">文件信息</h2>
-             <div className="text-sm text-blue-300 break-all bg-slate-900/50 p-2 rounded border border-slate-700/50">
-               {fileName || "请先上传文件"}
-             </div>
-             {audioBuffer && (
-               <div className="text-[10px] text-slate-500 flex justify-between">
-                 <span>时长: {audioBuffer.duration.toFixed(2)}s</span>
-                 <span>采样率: {audioBuffer.sampleRate}Hz</span>
-               </div>
-             )}
-          </div>
-
-          {/* AI Analysis */}
-          <div className="flex flex-col gap-2 p-3 bg-slate-900/50 rounded-lg border border-slate-700/50">
-            <h2 className="text-xs font-bold text-blue-400 uppercase tracking-wider flex items-center gap-2">
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
-              Gemini AI 诊断
-            </h2>
-            <button
-              onClick={captureSnapshotAndAnalyze}
-              disabled={aiResult.loading || !fileName}
-              className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs rounded shadow transition-colors"
-            >
-              {aiResult.loading ? '正在分析...' : '生成智能诊断报告'}
-            </button>
-            {aiResult.text && (
-              <div className="mt-2 text-xs text-slate-300 p-2 bg-slate-950 rounded border border-slate-700 max-h-60 overflow-y-auto whitespace-pre-line leading-relaxed">
-                {aiResult.text}
+      <div className="layout">
+        {sidebarOpen && (
+        <aside className="sidebar glass">
+          <section>
+            <h2 className="section-title">文件</h2>
+            <div className={`file-box${fileName ? '' : ' empty'}`}>
+              {fileName || '还没有导入文件，点击右上角按钮选择一段录音或视频。'}
+            </div>
+            {audioBuffer && (
+              <div className="file-meta">
+                <span>时长 {audioBuffer.duration.toFixed(2)}s</span>
+                <span>{audioBuffer.sampleRate} Hz</span>
+                <span>{audioBuffer.numberOfChannels} 声道</span>
               </div>
             )}
-          </div>
+          </section>
 
-          {/* Frequency Settings */}
-          <div className="flex flex-col gap-4">
-             <h2 className="text-xs font-bold text-slate-400 uppercase tracking-wider">显示设置</h2>
-             
-             <div className="space-y-1">
-                <div className="flex justify-between text-xs">
-                    <span className="text-slate-400">显示模式</span>
+          <section>
+            <h2 className="section-title">显示设置</h2>
+
+            <div className="field">
+              <div className="field-row"><label>强度单位</label></div>
+              <div className="segmented">
+                <button className={settings.displayMode === 'dbfs' ? 'active' : ''} onClick={() => setSettings({ ...settings, displayMode: 'dbfs' })}>dBFS</button>
+                <button className={settings.displayMode === 'db' ? 'active' : ''} onClick={() => setSettings({ ...settings, displayMode: 'db' })}>dB（近似声压）</button>
+              </div>
+            </div>
+
+            <div className="field">
+              <div className="field-row">
+                <label>频率范围</label>
+                <span className="value">{settings.minFrequency} – {settings.maxFrequency} Hz</span>
+              </div>
+              <div className="preset-row" style={{ marginBottom: 10 }}>
+                {FREQ_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    className={`chip-btn${settings.minFrequency === p.min && settings.maxFrequency === p.max ? ' active' : ''}`}
+                    onClick={() => setSettings({ ...settings, minFrequency: p.min, maxFrequency: p.max })}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <div className="freq-inputs">
+                <input type="number" min={0} value={settings.minFrequency}
+                  onChange={(e) => setSettings({ ...settings, minFrequency: Math.max(0, Number(e.target.value) || 0) })} />
+                <span>—</span>
+                <input type="number" min={10} value={settings.maxFrequency}
+                  onChange={(e) => setSettings({ ...settings, maxFrequency: Math.max(10, Number(e.target.value) || 10) })} />
+              </div>
+            </div>
+
+            <div className="field">
+              <div className="field-row">
+                <label>色彩强度</label>
+                <span className="value">{settings.sensitivity.toFixed(1)}×</span>
+              </div>
+              <input type="range" min="0.5" max="4" step="0.1" value={settings.sensitivity}
+                onChange={(e) => setSettings({ ...settings, sensitivity: Number(e.target.value) })} />
+            </div>
+
+            <div className="field">
+              <div className="field-row"><label>FFT 精度</label></div>
+              <select value={settings.fftSize} onChange={(e) => setSettings({ ...settings, fftSize: Number(e.target.value) })}>
+                <option value="2048">2048 · 标准（快）</option>
+                <option value="4096">4096 · 高</option>
+                <option value="8192">8192 · 超高（推荐）</option>
+                <option value="16384">16384 · 极致（较慢）</option>
+              </select>
+            </div>
+          </section>
+
+          <section>
+            <h2 className="section-title">曳引机理论频率</h2>
+            <div className="field">
+              <div className="segmented">
+                <button className={refEnabled ? 'active' : ''} onClick={() => setRefEnabled(true)}>显示参考线</button>
+                <button className={!refEnabled ? 'active' : ''} onClick={() => setRefEnabled(false)}>隐藏</button>
+              </div>
+            </div>
+            {refEnabled && (
+              <>
+                <div className="field">
+                  <div className="field-row"><label>曳引机型号</label></div>
+                  <select value={traction.model} onChange={(e) => setTraction({ ...traction, model: e.target.value })}>
+                    {uniqueModels.map((m) => (
+                      <option key={m} value={m}>{m}</option>
+                    ))}
+                  </select>
+                  {activeSpec && (
+                    <div className="file-meta">
+                      <span>{activeSpec.type}</span>
+                      <span>绳轮 Ø{activeSpec.sheaveD}mm</span>
+                      <span>槽数 {activeSpec.slots}</span>
+                      <span>磁石 {activeSpec.poles}</span>
+                      <span>绳 Ø{activeSpec.ropeD}mm</span>
+                    </div>
+                  )}
                 </div>
-                <div className="flex bg-slate-900 rounded p-1 border border-slate-700">
-                    <button 
-                        onClick={() => setSettings({...settings, displayMode: 'dbfs'})}
-                        className={`flex-1 text-xs py-1 rounded ${settings.displayMode === 'dbfs' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
-                    >
-                        dBFS
-                    </button>
-                    <button 
-                        onClick={() => setSettings({...settings, displayMode: 'db'})}
-                        className={`flex-1 text-xs py-1 rounded ${settings.displayMode === 'db' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
-                    >
-                        dB (SPL)
-                    </button>
+                <div className="field-grid">
+                  <div className="field">
+                    <div className="field-row"><label>绕绳比</label></div>
+                    <div className="segmented">
+                      {[1, 2].map((r) => (
+                        <button key={r} className={traction.roping === r ? 'active' : ''}
+                          onClick={() => setTraction({ ...traction, roping: r })}>{r}:1</button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="field">
+                    <div className="field-row"><label>额定速度 (m/s)</label></div>
+                    <input type="number" step="0.25" min="0" value={traction.ratedSpeed}
+                      onChange={(e) => setTraction({ ...traction, ratedSpeed: Number(e.target.value) || 0 })} />
+                  </div>
                 </div>
-             </div>
+                <div className="field">
+                  <div className="field-row"><label>钢丝绳类型</label></div>
+                  <div className="segmented">
+                    <button className={traction.ropeType === 'normal' ? 'active' : ''}
+                      onClick={() => setTraction({ ...traction, ropeType: 'normal' })}>普通钢丝绳</button>
+                    <button className={traction.ropeType === 'sflex' ? 'active' : ''}
+                      onClick={() => setTraction({ ...traction, ropeType: 'sflex' })}>Sflex 钢丝绳</button>
+                  </div>
+                </div>
+                <div className="field">
+                  <div className="field-row"><label>显示分组</label></div>
+                  <div className="preset-row">
+                    {([
+                      ['rope', 'F1/F2 咬合'],
+                      ['sheave', 'F3 绳轮'],
+                      ['slot', 'FS 槽数'],
+                      ['motor', '1f/2f/6f 马达'],
+                    ] as Array<[keyof TractionGroups, string]>).map(([key, label]) => (
+                      <button key={key} className={`chip-btn${refGroups[key] ? ' active' : ''}`}
+                        onClick={() => setRefGroups({ ...refGroups, [key]: !refGroups[key] })}>{label}</button>
+                    ))}
+                  </div>
+                </div>
+                <div className="ref-summary">
+                  {referenceLines.map((l) => (
+                    <div className="stat-row" key={l.id}>
+                      <span><i className="ref-dot" style={{ background: l.color }} />{l.label}</span>
+                      <strong>{l.freq.toFixed(2)} Hz</strong>
+                    </div>
+                  ))}
+                  {referenceLines.length === 0 && (
+                    <div className="stat-row"><span>理论频率</span><strong>—</strong></div>
+                  )}
+                </div>
+                <button className="btn btn-ghost" style={{ width: '100%', justifyContent: 'center' }} onClick={fitRangeToReferenceLines}>
+                  把频率范围适配到参考线
+                </button>
+                <p className="hint" style={{ marginTop: 12 }}>
+                  与 ELE-VibraSense4 相同：F3 = V·N/(π·绳轮直径)，
+                  F1 = V·N/(绳直径·A)（A：普通绳 6.5 / Sflex 7.3），F2 = F1/2，
+                  FS = F3 × 槽数，1f = F3 × 磁石数/2，另有 2f、6f。参数会被记住。
+                </p>
+              </>
+            )}
+          </section>
 
-             <div className="space-y-1">
-               <div className="flex justify-between text-xs">
-                 <span className="text-slate-400">频率范围 (Hz)</span>
-                 <span className="text-blue-300">{settings.minFrequency} - {settings.maxFrequency}</span>
-               </div>
-               <div className="flex gap-2">
-                 <input 
-                   type="number" 
-                   value={settings.minFrequency}
-                   onChange={(e) => setSettings({...settings, minFrequency: Number(e.target.value)})}
-                   className="w-1/2 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs"
-                   placeholder="Min"
-                 />
-                 <input 
-                   type="number" 
-                   value={settings.maxFrequency}
-                   onChange={(e) => setSettings({...settings, maxFrequency: Number(e.target.value)})}
-                   className="w-1/2 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs"
-                   placeholder="Max"
-                 />
-               </div>
-             </div>
+          <p className="hint">
+            「全局总览」把整个文件压进一屏：横轴是全程时间，纵轴是频率，颜色越亮噪音越强。
+            点击图中任意位置即可跳到那个时刻；需要看细节时切换到「细节滚动」。
+          </p>
 
-             <div className="space-y-1">
-               <div className="flex justify-between text-xs">
-                 <span className="text-slate-400">色彩强度 (Gain)</span>
-                 <span className="text-blue-300">{settings.sensitivity.toFixed(1)}x</span>
-               </div>
-               <input 
-                 type="range" 
-                 min="0.5" 
-                 max="10" 
-                 step="0.1"
-                 value={settings.sensitivity}
-                 onChange={(e) => setSettings({...settings, sensitivity: Number(e.target.value)})}
-                 className="w-full h-1 bg-slate-600 rounded-lg appearance-none cursor-pointer accent-blue-500"
-               />
-             </div>
-
-             <div className="space-y-1">
-               <span className="text-xs text-slate-400">FFT 精度 (分辨率)</span>
-               <select 
-                value={settings.fftSize}
-                onChange={(e) => setSettings({...settings, fftSize: Number(e.target.value)})}
-                className="w-full bg-slate-900 border border-slate-700 text-slate-300 text-xs rounded p-2 focus:ring-1 focus:ring-blue-500 outline-none"
-               >
-                 <option value="2048">2048 (标准)</option>
-                 <option value="4096">4096 (高)</option>
-                 <option value="8192">8192 (超高 - 推荐)</option>
-                 <option value="16384">16384 (极致 - 较慢)</option>
-               </select>
-             </div>
-          </div>
-          
-          <div className="p-3 bg-blue-900/20 rounded border border-blue-800/30 text-[10px] text-blue-300">
-             提示: 点击右侧频谱图可快速定位播放进度。
-             <br/>
-             Y轴为时间(从下往上)，X轴为频率。
-          </div>
+          <details className="ai-box">
+            <summary>智能诊断（可选，需 API Key）</summary>
+            <button
+              className="btn btn-ghost"
+              style={{ width: '100%', justifyContent: 'center', marginTop: 12 }}
+              onClick={captureSnapshotAndAnalyze}
+              disabled={aiResult.loading || !fileName}
+            >
+              {aiResult.loading ? '正在分析…' : '生成诊断报告'}
+            </button>
+            {aiResult.text && <div className="ai-result">{aiResult.text}</div>}
+          </details>
         </aside>
+        )}
 
-        {/* Visualization Area */}
-        <main className="flex-1 p-4 flex gap-4 relative flex-col">
-          
-          <div className="flex-1 flex gap-4 min-h-0">
-             <div className="flex-1 flex flex-col gap-2 min-h-0">
-                <StaticSpectrogram 
-                  audioBuffer={audioBuffer}
-                  settings={settings}
-                  currentTime={currentTime}
-                  onSeek={handleSeek}
-                />
-             </div>
-  
-             {/* Color Scale Legend (Vertical) */}
-             <div className="w-16 flex flex-col items-center justify-between py-6 bg-slate-800 rounded-lg border border-slate-700 shadow-inner h-full shrink-0 pr-1">
-               <div className="text-[10px] text-slate-400 font-bold mb-1">分贝 ({settings.displayMode === 'db' ? 'dB' : 'dBFS'})</div>
-               <div className="flex-1 w-full flex">
-                 {/* Legend Scale */}
-                 <div className="w-2/5 flex flex-col justify-between text-[9px] text-slate-500 font-mono items-end pr-1 h-full">
-                    <span>{settings.displayMode === 'db' ? '100' : '0'}</span>
-                    <span>{settings.displayMode === 'db' ? '80' : '-20'}</span>
-                    <span>{settings.displayMode === 'db' ? '60' : '-40'}</span>
-                    <span>{settings.displayMode === 'db' ? '40' : '-60'}</span>
-                    <span>{settings.displayMode === 'db' ? '20' : '-80'}</span>
-                    <span>{settings.displayMode === 'db' ? '0' : '-100'}</span>
-                 </div>
-                 {/* Gradient Bar */}
-                 <div className="flex-1 rounded border border-slate-600 relative">
-                   <div 
-                     className="absolute inset-0 w-full h-full"
-                     style={{
-                       background: `linear-gradient(to top, 
-                         rgb(0,0,40) 0%, 
-                         rgb(0,0,255) 20%, 
-                         rgb(0,255,255) 40%, 
-                         rgb(0,255,0) 60%, 
-                         rgb(255,255,0) 80%, 
-                         rgb(255,0,0) 100%)`
-                     }}
-                   />
-                 </div>
-               </div>
-               <div className="text-[9px] text-slate-500 font-mono mt-2 uppercase tracking-tighter">强度</div>
-             </div>
-
-             {/* Right Side Data Panel */}
-             <div className="w-64 flex flex-col bg-slate-800 rounded-lg border border-slate-700 shadow-inner h-full shrink-0 overflow-hidden">
-               
-               {/* Header */}
-               <div className="p-3 border-b border-slate-700 bg-slate-900/50">
-                  <h3 className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
-                    <div className="w-2 h-2 bg-orange-500 rounded-full animate-pulse"></div>
-                    实时数据监测
-                  </h3>
-                  <div className="text-[10px] text-slate-500 mt-1 font-mono truncate">
-                    {fileName || "No File"}
+        <main className="main">
+          <section className="card glass sheet-card">
+            <div className="card-head">
+              <div className="card-title">
+                <h2>{view === 'overview' ? '全局频谱总览' : view === 'detail' ? '细节频谱' : '全局平均频谱'}</h2>
+                <span>{
+                  view === 'overview' ? '整个文件一屏看完，点击任意位置跳转播放'
+                  : view === 'detail' ? '高精度滚动查看，右侧实时显示当前峰值'
+                  : '整段录音的噪音频率分布与全程主导频率'
+                }</span>
+              </div>
+              <button
+                className={`chip-btn ref-toggle${refEnabled ? ' active' : ''}`}
+                onClick={() => setRefEnabled(!refEnabled)}
+                title="显示 / 隐藏曳引机参考线（在左侧功能区设置参数）"
+              >
+                参考线 {refEnabled ? '开' : '关'}
+              </button>
+              <div className="segmented view-tabs" role="tablist" aria-label="视图切换">
+                <button role="tab" aria-selected={view === 'overview'} className={view === 'overview' ? 'active' : ''} onClick={() => setView('overview')}>全局总览</button>
+                <button role="tab" aria-selected={view === 'detail'} className={view === 'detail' ? 'active' : ''} onClick={() => setView('detail')}>细节滚动</button>
+                <button role="tab" aria-selected={view === 'spectrum'} className={view === 'spectrum' ? 'active' : ''} onClick={() => setView('spectrum')}>全局平均频谱</button>
+              </div>
+            </div>
+            <div className="card-body">
+              <div className="grow">
+                {view === 'overview' && (
+                  <OverviewSpectrogram audioBuffer={audioBuffer} settings={settings} currentTime={currentTime} onSeek={handleSeek} referenceLines={referenceLines} />
+                )}
+                {view === 'detail' && (
+                  <StaticSpectrogram audioBuffer={audioBuffer} settings={settings} currentTime={currentTime} onSeek={handleSeek} referenceLines={referenceLines} />
+                )}
+                {view === 'spectrum' && (
+                  <OverallSpectrum audioBuffer={audioBuffer} settings={settings} referenceLines={referenceLines} />
+                )}
+              </div>
+              {view !== 'spectrum' && (
+              <div className="legend">
+                <span className="legend-title">强度<br />{settings.displayMode === 'db' ? 'dB' : 'dBFS'}</span>
+                <div className="legend-bar-wrap">
+                  <div className="legend-scale">
+                    {(settings.displayMode === 'db' ? [100, 80, 60, 40, 20, 0] : [0, -20, -40, -60, -80, -100]).map((v) => (
+                      <span key={v}>{v}</span>
+                    ))}
                   </div>
-               </div>
-
-               {/* Stats Grid */}
-               <div className="flex-1 p-4 flex flex-col gap-4 overflow-y-auto">
-                  
-                  <div className="space-y-2">
-                    <div className="text-[10px] text-slate-500 uppercase tracking-wider font-bold">当前帧信息</div>
-                    <div className="grid grid-cols-1 gap-2">
-                        <div className="flex justify-between items-center bg-slate-900/50 p-2 rounded border border-slate-700/50">
-                            <span className="text-[10px] text-slate-400">当前时间</span>
-                            <span className="text-xs font-mono text-blue-300">{currentTime.toFixed(6)}s</span>
-                        </div>
-                        
-                        {/* Peak Frequency Table */}
-                        <div className="bg-slate-900/50 p-2 rounded border border-slate-700/50">
-                            <div className="flex justify-between text-[10px] text-slate-500 mb-1 border-b border-slate-700 pb-1">
-                                <span>排名</span>
-                                <span>频率 (Hz)</span>
-                                <span>强度</span>
-                            </div>
-                            {currentFrameStats && currentFrameStats.peaks.length > 0 ? (
-                                currentFrameStats.peaks.map((peak, idx) => (
-                                    <div key={idx} className="flex justify-between text-[10px] py-0.5 border-b border-slate-800/50 last:border-0">
-                                        <span className={`font-bold w-8 ${idx === 0 ? 'text-green-400' : 'text-slate-500'}`}>#{idx + 1}</span>
-                                        <span className="font-mono text-slate-300 flex-1 text-right pr-4">{peak.freq.toFixed(2)}</span>
-                                        <span className="font-mono text-orange-400 w-16 text-right">{formatDb(peak.db)}</span>
-                                    </div>
-                                ))
-                            ) : (
-                                <div className="text-[10px] text-slate-600 text-center py-2">--</div>
-                            )}
-                        </div>
-
-                        {/* Noise Level */}
-                        <div className="flex justify-between items-center bg-slate-900/50 p-2 rounded border border-slate-700/50">
-                            <span className="text-[10px] text-slate-400">平均底噪</span>
-                            <span className="text-xs font-mono text-slate-400">
-                                {currentFrameStats ? formatDb(currentFrameStats.noiseDb) : '--'}
-                            </span>
-                        </div>
-                    </div>
+                  <div className="legend-bar" style={{ background: SPECTRUM_GRADIENT }} />
+                </div>
+                <span className="legend-title">弱 → 强</span>
+              </div>
+              )}
+              {view !== 'spectrum' && (
+              <div className="stats">
+                <h2 className="section-title"><span><span className="live-dot" />当前时刻</span></h2>
+                <div className="stat-row"><span>播放位置</span><strong>{currentTime.toFixed(2)} s</strong></div>
+                {currentFrameStats?.peaks.map((peak, i) => (
+                  <div className="stat-row" key={i}>
+                    <span>峰值 #{i + 1}</span>
+                    <strong className={i === 0 ? 'hot' : ''}>{peak.freq.toFixed(1)} Hz · {formatDb(peak.db)}</strong>
                   </div>
+                ))}
+                {!currentFrameStats && <div className="stat-row"><span>峰值频率</span><strong>—</strong></div>}
+                <div className="stat-row">
+                  <span>平均底噪</span>
+                  <strong>{currentFrameStats ? formatDb(currentFrameStats.noiseDb) : '—'}</strong>
+                </div>
+                <div className="stat-row"><span>FFT / 窗函数</span><strong>{settings.fftSize} · Hanning</strong></div>
+                <div className="stat-row"><span>采样率</span><strong>{audioBuffer ? `${audioBuffer.sampleRate} Hz` : '—'}</strong></div>
+              </div>
+              )}
+            </div>
+          </section>
 
-                  <div className="space-y-2">
-                    <div className="text-[10px] text-slate-500 uppercase tracking-wider font-bold">参数配置</div>
-                    <div className="grid grid-cols-1 gap-1 text-[10px]">
-                        <div className="flex justify-between text-slate-400">
-                            <span>采样率:</span>
-                            <span className="font-mono text-slate-300">{audioBuffer?.sampleRate || 48000} Hz</span>
-                        </div>
-                        <div className="flex justify-between text-slate-400">
-                            <span>FFT 尺寸:</span>
-                            <span className="font-mono text-slate-300">{settings.fftSize}</span>
-                        </div>
-                        <div className="flex justify-between text-slate-400">
-                            <span>窗函数:</span>
-                            <span className="font-mono text-slate-300">Hanning</span>
-                        </div>
-                         <div className="flex justify-between text-slate-400">
-                            <span>重叠率:</span>
-                            <span className="font-mono text-slate-300">50%</span>
-                        </div>
-                    </div>
-                  </div>
-
-               </div>
-             </div>
+          <div className="player glass">
+            <button className="play-btn" onClick={togglePlay} disabled={!fileName} aria-label={isPlaying ? '暂停' : '播放'}>
+              {isPlaying ? (
+                <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1.2" /><rect x="14" y="5" width="4" height="14" rx="1.2" /></svg>
+              ) : (
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.54.84l10-6.5a1 1 0 0 0 0-1.68l-10-6.5A1 1 0 0 0 8 5.5Z" /></svg>
+              )}
+            </button>
+            <span className="player-time">{fmtTime(currentTime)} / {fmtTime(duration)}</span>
+            <video
+              id="media-player"
+              controls
+              crossOrigin="anonymous"
+              onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+              onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || duration)}
+              onPlay={() => setIsPlaying(true)}
+              onPause={() => setIsPlaying(false)}
+            />
           </div>
-
-          {/* Media Player Controls */}
-          <div className="h-auto bg-slate-800 p-2 rounded border border-slate-700 shrink-0 bg-black flex justify-center">
-              <video 
-                id="media-player" 
-                className="w-full max-h-32 object-contain" 
-                controls 
-                crossOrigin="anonymous"
-                onTimeUpdate={handleTimeUpdate}
-                onPlay={() => setIsPlaying(true)}
-                onPause={() => setIsPlaying(false)}
-              />
-          </div>
-
         </main>
       </div>
     </div>
