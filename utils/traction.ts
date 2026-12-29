@@ -134,13 +134,13 @@ export function tractionReferenceLines(
 ): ReferenceLine[] {
   if (!freqs) return [];
   const all: ReferenceLine[] = [
-    { id: 'f1', label: 'F1(咬合)', freq: freqs.f1, color: '#4ade80', group: 'rope', dashed: true },
-    { id: 'f2', label: 'F2(吊轮咬合)', freq: freqs.f2, color: '#4ade80', group: 'rope', dashed: true },
-    { id: 'f3', label: 'F3(绳轮)', freq: freqs.f3, color: '#60a5fa', group: 'sheave', dashed: true },
-    { id: 'fs', label: 'FS(槽数)', freq: freqs.fs, color: '#fb923c', group: 'slot', dashed: true },
-    { id: '1f', label: '1f(马达基频)', freq: freqs.f1elec, color: '#f87171', group: 'motor', dashed: true },
-    { id: '2f', label: '2f', freq: freqs.f2elec, color: 'rgba(248,113,113,0.75)', group: 'motor', dashed: true },
-    { id: '6f', label: '6f', freq: freqs.f6elec, color: 'rgba(248,113,113,0.75)', group: 'motor', dashed: true },
+    { id: 'f1', label: 'F1(咬合)', freq: freqs.f1, color: '#1e8a63', group: 'rope', dashed: true },
+    { id: 'f2', label: 'F2(吊轮咬合)', freq: freqs.f2, color: '#1e8a63', group: 'rope', dashed: true },
+    { id: 'f3', label: 'F3(绳轮)', freq: freqs.f3, color: '#2563eb', group: 'sheave', dashed: true },
+    { id: 'fs', label: 'FS(槽数)', freq: freqs.fs, color: '#d97c00', group: 'slot', dashed: true },
+    { id: '1f', label: '1f(马达基频)', freq: freqs.f1elec, color: '#d92d20', group: 'motor', dashed: true },
+    { id: '2f', label: '2f', freq: freqs.f2elec, color: 'rgba(217,45,32,0.8)', group: 'motor', dashed: true },
+    { id: '6f', label: '6f', freq: freqs.f6elec, color: 'rgba(217,45,32,0.8)', group: 'motor', dashed: true },
   ];
   return all
     .filter((l) => groups[l.group] && isFinite(l.freq) && l.freq > 0)

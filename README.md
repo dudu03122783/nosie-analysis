@@ -1,4 +1,4 @@
-# 噪音频谱分析 · Noise Spectrum Lab
+# 噪音频谱分析 v1.1.0 · Noise Spectrum Lab
 
 本地运行的噪音 / 音频频谱分析工具。导入一段录音或视频后，可以在一屏内看完整段噪音的频率分布，也可以滚动查看高精度细节。文件只在本机浏览器中处理，不会上传。
 
@@ -35,4 +35,8 @@ Windows 下也可以双击 `run-dev.bat` 启动开发服务器。
 
 ## 技术说明
 
-React + Vite + TypeScript，FFT 为本地实现的 Cooley–Tukey + Hanning 窗。界面为深海军蓝毛玻璃风格，频谱图保持噪音分析的经典蓝色色谱（深蓝 → 蓝 → 青 → 绿 → 黄 → 红）。
+React + Vite + TypeScript，FFT 为本地实现的 Cooley–Tukey + Hanning 窗。界面有 9 种风格可切换（页眉「风格」下拉，选择会被记住）：KOKUYO / 博報堂 / カゴメ / KURKKU FIELDS / Meiji / Wacom / Yakult / RAKSUL / リノベる，token 来自 awesome-design-md-jp 的 DESIGN.md 规格，默认 リノベる RENOVERU（与 QS2 v2.2.0 相同）。**频谱图在所有风格下都保持噪音分析的经典蓝色色谱（深蓝 → 蓝 → 青 → 绿 → 黄 → 红）不变。**
+
+## v1.1.0 变更
+- 新增 9 种 UI 风格切换，默认 リノベる；图表网格/标签/参考线颜色随风格适配浅色底。
+- 本地版，未推送 GitHub、未部署。旧版 nosie-analysis-local.zip 保留可回退。

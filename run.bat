@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title Noise Spectrum Lab
+title Noise Spectrum Lab v1.1.0
 
 rem Prefer the prebuilt single-file version: no Node.js, no server needed.
 if exist "standalone.html" (

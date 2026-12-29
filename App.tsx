@@ -6,6 +6,7 @@ import { SpectrogramSettings } from './types';
 import { analyzeAudioContent } from './services/geminiService';
 import { FFTHelper } from './utils/fft';
 import { SPECTRUM_GRADIENT } from './utils/colorMap';
+import { THEME_OPTIONS, ThemeName, DEFAULT_THEME, THEME_STORAGE_KEY, isThemeName, CANVAS_PALETTES, hexA } from './utils/themes';
 import {
   TractionParams, TractionGroups, DEFAULT_GROUPS,
   getMachineSpecs, calculateMachineFreqs, tractionReferenceLines,
@@ -28,7 +29,7 @@ const fmtTime = (s: number) => {
 };
 
 /** Soft drifting particles + wave lines behind the glass panels. */
-const AmbientBackground: React.FC = () => {
+const AmbientBackground: React.FC<{ theme: ThemeName }> = ({ theme }) => {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current;
@@ -66,7 +67,7 @@ const AmbientBackground: React.FC = () => {
             + Math.sin(x * 0.011 - t * 1.6) * 8;
           if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         }
-        ctx.strokeStyle = `rgba(56,189,248,${0.10 - k * 0.028})`;
+        ctx.strokeStyle = hexA(CANVAS_PALETTES[theme].accent, 0.16 - k * 0.045);
         ctx.lineWidth = 1.4 - k * 0.3;
         ctx.stroke();
       }
@@ -78,16 +79,14 @@ const AmbientBackground: React.FC = () => {
         const tw = 0.35 + 0.65 * Math.abs(Math.sin(t * 2 + d.warm * 9));
         ctx.beginPath();
         ctx.arc(d.x * w, d.y * h, d.r, 0, Math.PI * 2);
-        ctx.fillStyle = d.warm > 0.72
-          ? `rgba(94,234,212,${0.35 * tw})`
-          : `rgba(125,211,252,${0.5 * tw})`;
+        ctx.fillStyle = hexA(CANVAS_PALETTES[theme].accent, (d.warm > 0.72 ? 0.35 : 0.5) * tw);
         ctx.fill();
       }
       raf = requestAnimationFrame(draw);
     };
     raf = requestAnimationFrame(draw);
     return () => { cancelAnimationFrame(raf); window.removeEventListener('resize', resize); };
-  }, []);
+  }, [theme]);
   return <canvas ref={ref} className="ambient" aria-hidden="true" />;
 };
 
@@ -96,6 +95,16 @@ const App: React.FC = () => {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [view, setView] = useState<ViewMode>('overview');
+  const [theme, setTheme] = useState<ThemeName>(() => {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      return isThemeName(saved) ? saved : DEFAULT_THEME;
+    } catch { return DEFAULT_THEME; }
+  });
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem(THEME_STORAGE_KEY, theme); } catch { /* ignore */ }
+  }, [theme]);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     try { return localStorage.getItem('noise-lab-sidebar') !== 'closed'; } catch { return true; }
   });
@@ -268,7 +277,7 @@ const App: React.FC = () => {
 
   return (
     <div className="app">
-      <AmbientBackground />
+      <AmbientBackground theme={theme} />
 
       <header className="header">
         <div className="brand">
@@ -287,16 +296,21 @@ const App: React.FC = () => {
             </svg>
           </button>
           <div className="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="#bae6fd" strokeWidth="2" strokeLinecap="round">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
               <path d="M3 12h2l2-6 3 12 3-16 3 13 2-3h3" />
             </svg>
           </div>
           <div>
-            <h1>噪音频谱分析</h1>
-            <p>NOISE SPECTRUM LAB</p>
+            <h1>噪音频谱分析 <span className="version-tag">v1.1.0</span></h1>
+            <p>NOISE SPECTRUM LAB · リノベる RENOVERU 默认风格</p>
           </div>
         </div>
         <div className="header-actions">
+          <label className="theme-picker">风格
+            <select value={theme} onChange={(e) => setTheme(e.target.value as ThemeName)} title="界面风格（awesome-design-md-jp）">
+              {THEME_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </label>
           <span className="local-badge">本地运行 · 文件不出本机</span>
           <button className="btn btn-ghost" onClick={exportOverviewPng} disabled={!audioBuffer || view !== 'overview'}>
             导出总览图 PNG
@@ -526,7 +540,7 @@ const App: React.FC = () => {
                   <StaticSpectrogram audioBuffer={audioBuffer} settings={settings} currentTime={currentTime} onSeek={handleSeek} referenceLines={referenceLines} />
                 )}
                 {view === 'spectrum' && (
-                  <OverallSpectrum audioBuffer={audioBuffer} settings={settings} referenceLines={referenceLines} />
+                  <OverallSpectrum audioBuffer={audioBuffer} settings={settings} referenceLines={referenceLines} theme={theme} />
                 )}
               </div>
               {view !== 'spectrum' && (

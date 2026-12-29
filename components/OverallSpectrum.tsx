@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { SpectrogramSettings } from '../types';
 import { FFTHelper } from '../utils/fft';
 import { ReferenceLine } from '../utils/traction';
+import { CANVAS_PALETTES, ThemeName } from '../utils/themes';
 
 interface Props {
   audioBuffer: AudioBuffer | null;
   settings: SpectrogramSettings;
   referenceLines?: ReferenceLine[];
+  theme?: ThemeName;
 }
 
 interface Peak { freq: number; db: number }
@@ -16,7 +18,8 @@ interface Peak { freq: number; db: number }
  * maximum spectrum (faint line) computed across the entire recording,
  * with the dominant frequencies labelled.
  */
-export const OverallSpectrum: React.FC<Props> = ({ audioBuffer, settings, referenceLines = [] }) => {
+export const OverallSpectrum: React.FC<Props> = ({ audioBuffer, settings, referenceLines = [], theme = 'renoveru' }) => {
+  const pal = CANVAS_PALETTES[theme];
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [peaks, setPeaks] = useState<Peak[]>([]);
@@ -57,8 +60,8 @@ export const OverallSpectrum: React.FC<Props> = ({ audioBuffer, settings, refere
 
     // grid + labels
     ctx.font = `${10 * dpr}px ui-monospace, monospace`;
-    ctx.fillStyle = 'rgba(205,228,250,0.55)';
-    ctx.strokeStyle = 'rgba(200,230,255,0.09)';
+    ctx.fillStyle = pal.muted;
+    ctx.strokeStyle = pal.grid;
     ctx.lineWidth = 1;
     for (let db = 0; db >= -100; db -= 20) {
       const y = yFor(db);
@@ -101,7 +104,7 @@ export const OverallSpectrum: React.FC<Props> = ({ audioBuffer, settings, refere
       });
 
     if (!audioBuffer) {
-      ctx.fillStyle = 'rgba(205,228,250,0.45)';
+      ctx.fillStyle = pal.muted;
       ctx.font = `${13 * dpr}px sans-serif`;
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText('导入文件后，这里会显示全程平均噪音频谱', W / 2, H / 2);
@@ -142,15 +145,15 @@ export const OverallSpectrum: React.FC<Props> = ({ audioBuffer, settings, refere
         const y = yFor(maxDb[i]);
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       }
-      ctx.strokeStyle = 'rgba(125,211,252,0.45)';
+      ctx.strokeStyle = pal.maxLine;
       ctx.lineWidth = 1 * dpr;
       ctx.stroke();
 
       // average spectrum (filled)
       const grad = ctx.createLinearGradient(0, padT, 0, H - padB);
-      grad.addColorStop(0, 'rgba(56,189,248,0.85)');
-      grad.addColorStop(0.6, 'rgba(37,99,235,0.45)');
-      grad.addColorStop(1, 'rgba(30,58,138,0.15)');
+      grad.addColorStop(0, pal.accentFill);
+      grad.addColorStop(0.6, pal.accentFill);
+      grad.addColorStop(1, pal.accentFill2);
       ctx.beginPath();
       ctx.moveTo(padL, H - padB);
       for (let i = 0; i < binCount; i++) {
@@ -167,7 +170,7 @@ export const OverallSpectrum: React.FC<Props> = ({ audioBuffer, settings, refere
         const y = yFor(avgDb[i]);
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       }
-      ctx.strokeStyle = '#7dd3fc';
+      ctx.strokeStyle = pal.accent;
       ctx.lineWidth = 1.6 * dpr;
       ctx.stroke();
 
@@ -195,11 +198,11 @@ export const OverallSpectrum: React.FC<Props> = ({ audioBuffer, settings, refere
         const y = yFor(p.db);
         ctx.beginPath();
         ctx.arc(x, y, 3 * dpr, 0, Math.PI * 2);
-        ctx.fillStyle = '#f0f9ff';
+        ctx.fillStyle = pal.peakDot;
         ctx.fill();
-        ctx.strokeStyle = 'rgba(56,189,248,0.9)';
+        ctx.strokeStyle = pal.accent;
         ctx.stroke();
-        ctx.fillStyle = 'rgba(215,238,255,0.95)';
+        ctx.fillStyle = pal.ink;
         ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
         ctx.fillText(`${p.freq.toFixed(0)} Hz`, x, y - 6 * dpr);
       }
@@ -226,7 +229,7 @@ export const OverallSpectrum: React.FC<Props> = ({ audioBuffer, settings, refere
     };
     requestAnimationFrame(chunk);
     return () => { cancelled = true; };
-  }, [audioBuffer, settings.minFrequency, settings.maxFrequency, settings.displayMode, fftSize, fftHelper, size.w, size.h, referenceLines]);
+  }, [audioBuffer, settings.minFrequency, settings.maxFrequency, settings.displayMode, fftSize, fftHelper, size.w, size.h, referenceLines, theme]);
 
   return (
     <div className="overall-spectrum">
